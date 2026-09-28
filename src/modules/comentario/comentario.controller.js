@@ -21,6 +21,24 @@ const create = async (req, res) => {
     }
 };
 
+const update = async (req, res) => {
+    try {
+        const id = req?.query?.id;
+        const comentario = req.body;
+
+        if (id) {
+            const response = await ComentarioSchema.findByIdAndUpdate(id, comentario);
+            if (!response) {
+                res.status(404).json({erro: "Jogo não encontrado"});
+                return;
+            }
+            res.status(200).json(response);
+        }
+    } catch (error) {
+        res.status(400).json({ erro: "Erro ao editar comentario." + erro});
+    }
+}
+
 const remove = async (req, res) => {
     try {
         const comentarioId = req.params.comentarioId;
@@ -39,5 +57,6 @@ const remove = async (req, res) => {
 export default {
     getComentario,
     create,
+    update,
     remove
 };
