@@ -6,6 +6,6 @@ router.get('/', ColecaoController.getAll);
 router.get('/:id', ColecaoController.getId);
 router.post('/', ColecaoController.create);
 router.put('/:id', ColecaoController.update);
-router.delete('/', ColecaoController.remove);
+router.delete('/:id', ColecaoController.remove);
 
 export default router;
