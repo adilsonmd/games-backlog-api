@@ -1,54 +1,54 @@
-// DbClient.js
-import mongoose from 'mongoose';
+import pg from 'pg';
 
-var isConnected = false;
+const { Pool } = pg;
 
-export const connectDB = async () => {
-  try {
+let pool = null;
+let isConnected = false;
 
-    if (isConnected)
-      return;
-
-    const uri = process.env.MONGODB_URL
-    await mongoose.connect(uri, {
-      // --- CONFIGURAÇÕES DE POOLING ---
-
-      // Número máximo de conexões simultâneas no pool (padrão é 5)
-      // Aumente se esperar muito tráfego. Para um projeto médio, 10-20 é ótimo.
-      maxPoolSize: 2,
-
-      // Número mínimo de conexões que devem permanecer abertas
-      minPoolSize: 1,
-
-      // Tempo máximo (ms) que uma conexão pode ficar ociosa antes de ser fechada
-      maxIdleTimeMS: 30000,
-
-      // Tempo de espera para conseguir uma conexão do pool antes de dar erro
-      waitQueueTimeoutMS: 5000,
-
-      // --- CONFIGURAÇÕES DE TIMEOUT ---
-
-      // Tempo de espera para estabelecer a conexão inicial
-      serverSelectionTimeoutMS: 5000,
-
-      // Tempo de espera por resposta de uma query
-      socketTimeoutMS: 45000,
+export const getPool = () => {
+  if (!pool) {
+    const connectionString = process.env.POSTGRES_URL;
+    if (!connectionString) {
+      console.error('ERRO: POSTGRES_URL não está configurada!');
+      throw new Error('POSTGRES_URL não está configurada no ambiente.');
+    }
+    pool = new Pool({
+      connectionString,
+      ssl: {
+        rejectUnauthorized: false
+      },
+      max: 5,
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
     });
 
-    console.log("🟢 Mongodb conectado.")
+    pool.on('error', (err) => {
+      console.error('Erro inesperado no pool do PostgreSQL:', err.message);
+    });
+  }
+  return pool;
+};
+
+export const query = (text, params) => getPool().query(text, params);
+
+export const connectDB = async () => {
+  if (isConnected) return;
+  try {
+    const client = await getPool().connect();
+    client.release();
     isConnected = true;
+    console.log('🟢 PostgreSQL conectado com sucesso.');
   } catch (erro) {
-    console.error("Erro ao conectar", erro.message);
-    process.exit(1);
+    console.error('Erro ao conectar ao PostgreSQL:', erro.message);
+    throw erro;
   }
 };
 
 export const disconnectDB = async () => {
-  try {
-    await mongoose.disconnect();
-    console.log('Conexão com MongoDB fechada pelo sistema.');
+  if (pool) {
+    await pool.end();
+    console.log('Conexão com PostgreSQL fechada pelo sistema.');
     isConnected = false;
-  } catch (erro) {
-    console.log("Erro ao desconectar o MongoDB")
+    pool = null;
   }
-}
+};
