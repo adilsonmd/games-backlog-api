@@ -30,7 +30,7 @@ app.use(express.json());
 
 const PORT = process.env.PORT || 3000;
 
-if (process.env.NODE_ENV === 'production'){
+if (process.env.NODE_ENV === 'prod'){
     app.use('/', routes);
 }
 else {
