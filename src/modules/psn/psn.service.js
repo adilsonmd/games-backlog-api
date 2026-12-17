@@ -12,12 +12,11 @@ import {
 
 import 'dotenv/config';
 
-import { query } from '../../config/DbClient.js';
+import Token from '../../models/TokenSchema.js';
 
 async function getValidToken() {
-    // Busca "cache" do token no PostgreSQL
-    const tokenRes = await query(`SELECT "authorization" FROM tokens WHERE provider = $1 LIMIT 1`, ['PSN']);
-    const tokenDoc = tokenRes.rows.length > 0 ? { authorization: tokenRes.rows[0].authorization } : null;
+    // Busca "cache" do token no MongoDB
+    const tokenDoc = await Token.findOne({ provider: 'PSN' });
 
     if (tokenDoc && tokenDoc.authorization) {
 
@@ -29,11 +28,11 @@ async function getValidToken() {
         else if (tokenDoc?.authorization?.refreshToken !== null) {
             const refreshedAuth = await exchangeRefreshTokenForAuthTokens(tokenDoc.authorization.refreshToken);
 
-            await query(`
-                INSERT INTO tokens (provider, "authorization", updated_at)
-                VALUES ('PSN', $1, NOW())
-                ON CONFLICT (provider) DO UPDATE SET "authorization" = EXCLUDED."authorization", updated_at = NOW()
-            `, [JSON.stringify(refreshedAuth)]);
+            await Token.findOneAndUpdate(
+                { provider: 'PSN' },
+                { authorization: refreshedAuth },
+                { upsert: true }
+            );
 
             return refreshedAuth;
         }
@@ -44,11 +43,11 @@ async function getValidToken() {
     const accessCode = await exchangeNpssoForAccessCode(NPSSO);
     const authorization = await exchangeAccessCodeForAuthTokens(accessCode);
 
-    await query(`
-        INSERT INTO tokens (provider, "authorization", updated_at)
-        VALUES ('PSN', $1, NOW())
-        ON CONFLICT (provider) DO UPDATE SET "authorization" = EXCLUDED."authorization", updated_at = NOW()
-    `, [JSON.stringify(authorization)]);
+    await Token.findOneAndUpdate(
+        { provider: 'PSN' },
+        { authorization },
+        { upsert: true }
+    );
 
     return authorization;
 }

@@ -1,5 +1,4 @@
-import { query } from '../../config/DbClient.js';
-import { formatGame } from '../../helpers/gameHelper.js';
+import GameSchema from '../../models/GameSchema.js';
 
 const getAll = async (req, res) => {
     try {
@@ -7,79 +6,58 @@ const getAll = async (req, res) => {
         const limit = Number(req.query.limit) || 25;
         const orderby = req.query.orderby || 'titulo';
         const direction = req.query.direction || 'asc';
+
         const q = req.query.search || null;
 
-        const whereClauses = [];
-        const values = [];
+        let queryMongo = {};
 
         if (q && q.trim() !== "") {
-            let tempQ = q.trim();
+            let tempQ = q;
 
             if (tempQ.includes('switch:')) {
-                whereClauses.push(`plataforma_adquirida && ARRAY['SWITCH', 'SWITCH2']`);
+                queryMongo.plataformaAdquirida = { $in: ["SWITCH", "SWITCH2"] };
                 tempQ = tempQ.replace('switch:', '').trim();
             } else if (tempQ.includes('steam:')) {
-                whereClauses.push(`plataforma_adquirida && ARRAY['PC']`);
+                queryMongo.plataformaAdquirida = { $in: ["PC"] };
                 tempQ = tempQ.replace('steam:', '').trim();
             } else if (tempQ.includes('psn:')) {
-                whereClauses.push(`plataforma_adquirida && ARRAY['PS5', 'PS4']`);
+                queryMongo.plataformaAdquirida = { $in: ["PS5", "PS4"] };
                 tempQ = tempQ.replace('psn:', '').trim();
             }
 
             if (tempQ.length > 0) {
-                values.push(`%${tempQ}%`);
-                whereClauses.push(`titulo ILIKE $${values.length}`);
+                queryMongo.titulo = { $regex: tempQ, $options: 'i' };
             }
         }
 
         if (req.query.midia) {
             let midia = req.query.midia;
-            if (midia === 'digital') {
-                whereClauses.push(`midia_digital = true`);
-            } else if (midia === 'fisica') {
-                whereClauses.push(`midia_fisica = true`);
+
+            if (midia == 'digital') {
+                queryMongo.midiaDigital = true;
+            } else if (midia == 'fisica') {
+                queryMongo.midiaFisica = true;
             }
         }
 
         if (req.query.status) {
-            values.push(req.query.status);
-            whereClauses.push(`status = $${values.length}`);
+            queryMongo.status = req.query.status;
         }
 
         if (req.query.statusCompra) {
-            values.push(req.query.statusCompra);
-            whereClauses.push(`status_compra = $${values.length}`);
+            queryMongo.statusCompra = req.query.statusCompra;
         }
 
-        const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : '';
+        let sort = { [orderby]: direction == 'asc' ? 1 : -1 };
 
-        // Contagem total
-        const countRes = await query(`SELECT COUNT(*)::int AS count FROM games ${whereSql}`, values);
-        const total = countRes.rows[0].count;
+        const response = await GameSchema
+            .find(queryMongo)
+            .skip(page * limit)
+            .limit(limit)
+            .sort(sort)
+            .exec();
 
-        // Ordenação segura
-        const allowedOrders = {
-            titulo: 'titulo',
-            lancamento: 'lancamento',
-            created_at: 'created_at',
-            horasJogadas: 'horas_jogadas',
-            horas_jogadas: 'horas_jogadas',
-            ultimaSessao: 'ultima_sessao',
-            ultima_sessao: 'ultima_sessao'
-        };
-        const sortCol = allowedOrders[orderby] || 'titulo';
-        const sortDir = direction.toLowerCase() === 'desc' ? 'DESC' : 'ASC';
-
-        const offset = page * limit;
-        const queryValues = [...values, limit, offset];
-        const dataRes = await query(`
-            SELECT * FROM games
-            ${whereSql}
-            ORDER BY ${sortCol} ${sortDir}
-            LIMIT $${queryValues.length - 1} OFFSET $${queryValues.length}
-        `, queryValues);
-
-        const response = dataRes.rows.map(formatGame);
+        const total = await GameSchema.countDocuments(queryMongo);
 
         let json = {
             games: response,
@@ -93,24 +71,15 @@ const getAll = async (req, res) => {
 
         res.status(200).json(json);
     } catch (error) {
-        res.status(400).json({ erro: "Erro ao listar jogos. " + error.message });
+        res.status(400).json({ erro: "Erro ao listar jogos. " + error });
     }
 };
 
 const getById = async (req, res) => {
     try {
-        const id = req.params.id;
-        const resDb = await query(`
-            SELECT * FROM games
-            WHERE id::text = $1 OR mongo_id = $1
-            LIMIT 1
-        `, [id]);
+        const response = await GameSchema.findById(req.params.id);
 
-        if (resDb.rows.length === 0) {
-            return res.status(404).json({ erro: "Jogo não encontrado" });
-        }
-
-        res.status(200).json(formatGame(resDb.rows[0]));
+        res.status(200).json(response);
     } catch (error) {
         res.status(400).json({ erro: "Erro ao listar jogos" });
     }
@@ -124,167 +93,113 @@ const create = async (req, res) => {
             data.psn_id = data.psn_id.replace('-', '');
         }
 
-        const plataformas = Array.isArray(data.plataformaAdquirida)
-            ? data.plataformaAdquirida
-            : (Array.isArray(data.plataforma_adquirida) ? data.plataforma_adquirida : []);
-
-        const insertRes = await query(`
-            INSERT INTO games (
-                igdb_id, steam_id, psn_id, titulo, lancamento, status_compra, status,
-                url_imagem, horas_jogadas, plataforma_adquirida, ultima_sessao,
-                midia_fisica, midia_digital, namorada_flag, favorito_flag
-            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
-            RETURNING *
-        `, [
-            data.igdb_id ?? null,
-            data.steam_id ?? null,
-            data.psn_id ?? null,
-            data.titulo,
-            data.lancamento ? new Date(data.lancamento) : null,
-            data.statusCompra || data.status_compra || 'Wishlist',
-            data.status || 'Backlog',
-            data.urlImagem || data.url_imagem || null,
-            data.horasJogadas ?? data.horas_jogadas ?? 0,
-            plataformas,
-            data.ultimaSessao ? new Date(data.ultimaSessao) : (data.ultima_sessao ? new Date(data.ultima_sessao) : null),
-            data.midiaFisica !== undefined ? !!data.midiaFisica : !!data.midia_fisica,
-            data.midiaDigital !== undefined ? !!data.midiaDigital : !!data.midia_digital,
-            !!data.namorada_flag,
-            !!data.favorito_flag
-        ]);
-
-        res.status(201).json(formatGame(insertRes.rows[0]));
+        const novoJogo = await GameSchema.create(req.body);
+        res.status(201).json(novoJogo);
     } catch (error) {
-        res.status(400).json({ erro: "Erro ao cadastrar jogo. " + error.message });
+        res.status(400).json({ erro: "Erro ao cadastrar jogo. " + error });
     }
 };
 
 const update = async (req, res) => {
     try {
-        const id = req.params.id;
-        let data = req.body;
+        const game = await GameSchema.findByIdAndUpdate(req.params.id, req.body, { new: true, runValidators: true });
 
-        if (data.psn_id) {
-            data.psn_id = data.psn_id.replace('-', '');
+        if (!game) {
+            res.status(404).json({ erro: "Jogo não encontrado" });
         }
-
-        const check = await query(`SELECT id FROM games WHERE id::text = $1 OR mongo_id = $1 LIMIT 1`, [id]);
-        if (check.rows.length === 0) {
-            return res.status(404).json({ erro: "Jogo não encontrado" });
-        }
-        const realId = check.rows[0].id;
-
-        const fields = [];
-        const values = [];
-
-        if (data.titulo !== undefined) { values.push(data.titulo); fields.push(`titulo = $${values.length}`); }
-        if (data.igdb_id !== undefined) { values.push(data.igdb_id); fields.push(`igdb_id = $${values.length}`); }
-        if (data.steam_id !== undefined) { values.push(data.steam_id); fields.push(`steam_id = $${values.length}`); }
-        if (data.psn_id !== undefined) { values.push(data.psn_id); fields.push(`psn_id = $${values.length}`); }
-        if (data.lancamento !== undefined) { values.push(data.lancamento ? new Date(data.lancamento) : null); fields.push(`lancamento = $${values.length}`); }
-        if (data.statusCompra !== undefined || data.status_compra !== undefined) {
-            values.push(data.statusCompra ?? data.status_compra); fields.push(`status_compra = $${values.length}`);
-        }
-        if (data.status !== undefined) { values.push(data.status); fields.push(`status = $${values.length}`); }
-        if (data.urlImagem !== undefined || data.url_imagem !== undefined) {
-            values.push(data.urlImagem ?? data.url_imagem); fields.push(`url_imagem = $${values.length}`);
-        }
-        if (data.horasJogadas !== undefined || data.horas_jogadas !== undefined) {
-            values.push(data.horasJogadas ?? data.horas_jogadas); fields.push(`horas_jogadas = $${values.length}`);
-        }
-        if (data.plataformaAdquirida !== undefined || data.plataforma_adquirida !== undefined) {
-            const arr = data.plataformaAdquirida ?? data.plataforma_adquirida;
-            values.push(Array.isArray(arr) ? arr : []);
-            fields.push(`plataforma_adquirida = $${values.length}`);
-        }
-        if (data.ultimaSessao !== undefined || data.ultima_sessao !== undefined) {
-            const sessao = data.ultimaSessao ?? data.ultima_sessao;
-            values.push(sessao ? new Date(sessao) : null);
-            fields.push(`ultima_sessao = $${values.length}`);
-        }
-        if (data.midiaFisica !== undefined || data.midia_fisica !== undefined) {
-            values.push(!!(data.midiaFisica ?? data.midia_fisica)); fields.push(`midia_fisica = $${values.length}`);
-        }
-        if (data.midiaDigital !== undefined || data.midia_digital !== undefined) {
-            values.push(!!(data.midiaDigital ?? data.midia_digital)); fields.push(`midia_digital = $${values.length}`);
-        }
-        if (data.namorada_flag !== undefined) { values.push(!!data.namorada_flag); fields.push(`namorada_flag = $${values.length}`); }
-        if (data.favorito_flag !== undefined) { values.push(!!data.favorito_flag); fields.push(`favorito_flag = $${values.length}`); }
-
-        if (fields.length === 0) {
-            const curr = await query(`SELECT * FROM games WHERE id = $1`, [realId]);
-            return res.status(200).json(formatGame(curr.rows[0]));
-        }
-
-        values.push(realId);
-        const updateRes = await query(`
-            UPDATE games SET ${fields.join(', ')} WHERE id = $${values.length} RETURNING *
-        `, values);
-
-        res.status(200).json(formatGame(updateRes.rows[0]));
+        res.status(200).json(game);
     } catch (error) {
-        res.status(500).json({ erro: "Erro ao cadastrar jogo", detail: error.message });
+        res.status(500).json({ erro: "Erro ao cadastrar jogo" });
     }
 };
 
 const remove = async (req, res) => {
     try {
+        // TODO sanitize
         const id = req.params?.id ?? "";
+        
         if (!id) {
-            return res.status(404).json({ erro: "Parametro 'ID' invalido" });
+            res.status(404).json({erro: "Parametro 'ID' invalido"});
         }
-
-        const delRes = await query(`DELETE FROM games WHERE id::text = $1 OR mongo_id = $1 RETURNING id`, [id]);
-        if (delRes.rows.length === 0) {
-            return res.status(400).json({ erro: "Não foi possível remover o jogo" });
+        
+        const response = await GameSchema.findByIdAndDelete(id);
+        
+        if (!response) {
+            res.status(400).json({erro: "Não foi possível remover o jogo"});
         }
 
         res.status(204).send();
+
     } catch (error) {
         res.status(500).json({ erro: "Erro ao remover o jogo" });
     }
-};
+}
+
 
 const getWishlist = async (req, res) => {
     try {
-        const response = await query(`
-            SELECT g.*,
-                COALESCE(
-                    json_agg(
-                        json_build_object(
-                            '_id', img.id,
-                            'id', img.id,
-                            'url', img.url,
-                            'isCover', img.is_cover,
-                            'gameId', g.id
-                        )
-                    ) FILTER (WHERE img.id IS NOT NULL), '[]'
-                ) AS fotos
-            FROM games g
-            LEFT JOIN images img ON img.game_id = g.id AND img.is_cover = true
-            WHERE g.status_compra = 'Wishlist'
-            GROUP BY g.id
-            ORDER BY g.titulo ASC
-        `);
+        const response = await GameSchema.aggregate([
+            {
+                $match: { statusCompra: 'Wishlist' }
+            },
+            {
+                $lookup: {
+                    from: "images",
+                    let: { game_id: "$_id" },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $and: [
+                                        { $eq: ["$gameId", "$$game_id"] },
+                                        { $eq: ["$isCover", true] }
+                                    ]
+                                }
+                            }
+                        },
+                        { $limit: 1 }
+                    ],
+                    as: "fotos"
+                }
+            },
+            {
+                $sort: { titulo: 1 }
+            }
+        ]);
 
-        res.status(200).json(response.rows.map(formatGame));
+        res.status(200).json(response);
     } catch (error) {
-        res.status(400).json({ erro: "Erro ao listar jogos da wishlist", details: error.message });
+        res.status(400).json({ erro: "Erro ao listar jogos da wishlist", details: error });
     }
 };
 
 const removeDuplicates = async (req, res) => {
     try {
-        const delRes = await query(`
-            DELETE FROM games
-            WHERE id NOT IN (
-                SELECT MIN(id) FROM games GROUP BY lower(trim(titulo))
-            )
-            RETURNING id
-        `);
+        const result = await GameSchema.aggregate([
+            {
+                $group: {
+                    _id: { titulo: "$titulo" },
+                    ids: { $push: "$_id" },
+                    count: { $sum: 1 }
+                }
+            },
+            {
+                $match: {
+                    count: { $gt: 1 }
+                }
+            }
+        ]);
 
-        if (delRes.rows.length > 0) {
-            res.status(200).json({ message: "Sucesso", count: delRes.rows.length });
+        const idsParaDeletar = [];
+
+        result.forEach(doc => {
+            const [, ...duplicatas] = doc.ids;
+            idsParaDeletar.push(...duplicatas);
+        });
+
+        if (idsParaDeletar.length > 0) {
+            await GameSchema.deleteMany({ _id: { $in: idsParaDeletar } });
+            res.status(200).json({ message: "Sucesso" });
         } else {
             res.status(204).json({ message: "Nenhum duplicado encontrado. " });
         }
@@ -295,15 +210,34 @@ const removeDuplicates = async (req, res) => {
 
 const getDashboardData = async (req, res) => {
     try {
-        const resDb = await query(`
-            SELECT 
-                COUNT(*)::int AS total,
-                COUNT(*) FILTER (WHERE status = 'Finalizado')::int AS finalizados,
-                COUNT(*) FILTER (WHERE status_compra = 'Wishlist')::int AS wishlist
-            FROM games
-        `);
+        const estatisticas = await GameSchema.aggregate([
+            {
+                $facet: {
+                    totalJogos: [{ $count: "count" }],
+                    finalizados: [
+                        { $match: { status: "Finalizado" } },
+                        { $count: "count" }
+                    ],
+                    wishlist: [
+                        { $match: { statusCompra: "Wishlist" } },
+                        { $count: "count" }
+                    ]
+                }
+            },
+            {
+                $project: {
+                    total: { $ifNull: [{ $arrayElemAt: ["$totalJogos.count", 0] }, 0] },
+                    finalizados: { $ifNull: [{ $arrayElemAt: ["$finalizados.count", 0] }, 0] },
+                    wishlist: { $ifNull: [{ $arrayElemAt: ["$wishlist.count", 0] }, 0] }
+                }
+            }
+        ]);
 
-        res.status(200).json(resDb.rows[0] || { total: 0, finalizados: 0, wishlist: 0 });
+        if (estatisticas) {
+            res.status(200).json(estatisticas[0]);
+        } else {
+            res.status(400).json({ erro: "Não encontrados" });
+        }
     } catch (error) {
         res.status(500).json({ erro: "Erro ao recuperar dados do dashboard", detail: error.message });
     }
@@ -314,30 +248,39 @@ const getByStatus = async (req, res) => {
         const statusCompra = req.query?.statusCompra ?? 'Adquirido';
         const status = req.query?.status ?? 'Jogando';
 
-        const response = await query(`
-            SELECT g.*,
-                COALESCE(
-                    json_agg(
-                        json_build_object(
-                            '_id', img.id,
-                            'id', img.id,
-                            'url', img.url,
-                            'isCover', img.is_cover,
-                            'gameId', g.id
-                        )
-                    ) FILTER (WHERE img.id IS NOT NULL), '[]'
-                ) AS fotos
-            FROM games g
-            LEFT JOIN images img ON img.game_id = g.id AND img.is_cover = true
-            WHERE g.status_compra = $1 AND g.status = $2
-            GROUP BY g.id
-            ORDER BY g.titulo ASC
-        `, [statusCompra, status]);
+        const response = await GameSchema.aggregate([
+            {
+                $match: { statusCompra: statusCompra, status: status }
+            },
+            {
+                $lookup: {
+                    from: "images",
+                    let: { game_id: "$_id" },
+                    pipeline: [
+                        {
+                            $match: {
+                                $expr: {
+                                    $and: [
+                                        { $eq: ["$gameId", "$$game_id"] },
+                                        { $eq: ["$isCover", true] }
+                                    ]
+                                }
+                            }
+                        },
+                        { $limit: 1 }
+                    ],
+                    as: "fotos"
+                }
+            },
+            {
+                $sort: { titulo: 1 }
+            }
+        ]);
 
-        if (!response.rows || response.rows.length === 0) {
+        if (!response || response.length == 0) {
             res.status(400).json({ erro: "Não encontrado" });
         } else {
-            res.status(200).json(response.rows.map(formatGame));
+            res.status(200).json(response);
         }
     } catch (error) {
         res.status(500).json({ erro: "Nao foi possivel obter", detail: error.message });
@@ -346,21 +289,20 @@ const getByStatus = async (req, res) => {
 
 const getTimelineGames = async (req, res) => {
     try {
-        const response = await query(`
-            SELECT * FROM games
-            WHERE status_compra = 'Wishlist' AND lancamento IS NOT NULL
-            ORDER BY lancamento ASC, titulo ASC
-        `);
+        const response = await GameSchema.find({
+            statusCompra: "Wishlist",
+            lancamento: { $ne: null }
+        }).sort({ lancamento: 1, titulo: 1 });
 
-        if (!response.rows || response.rows.length === 0) {
+        if (!response || response.length == 0) {
             res.status(400).json({ erro: "Não encontrado" });
         } else {
-            res.status(200).json(response.rows.map(formatGame));
+            res.status(200).json(response);
         }
     } catch (error) {
         res.status(500).json({ erro: "Nao foi possivel obter", detail: error.message });
     }
-};
+}
 
 export default {
     getAll,
