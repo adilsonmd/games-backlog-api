@@ -6,7 +6,7 @@ const GameSchema = new mongoose.Schema({
     psn_id: { type: String, required: false },
     titulo: { type: String, required: true, },
     lancamento: { type: Date, default: null }, // Novo
-    statusCompra: { type: String, enum: ['Backlog', 'Wishlist', 'Pre-venda', 'Adquirido'], default: 'Wishlist' },
+    statusCompra: { type: String, enum: ['Interesse', 'Wishlist', 'Pre-venda', 'Adquirido'], default: 'Wishlist' },
     status: { type: String, enum: ['Backlog', 'Jogando', 'Pausado', 'Finalizado', 'Cancelado'], default: 'Backlog' },
     urlImagem: { type: String, default: null },
     horasJogadas: { type: Number, default: 0 },
